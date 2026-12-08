@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Soft warm paper off-white so launch matches the eye-comfortable light UI with zero flash. -->
+    <color name="ultron_splash_background">#F5F4EF</color>
+    <color name="ultron_icon_background">#243447</color>
+    <color name="ultron_accent">#35537A</color>
+    <color name="transparent">#00000000</color>
+</resources>

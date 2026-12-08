@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#0A0A0A">
+
+    <!-- CRT Scanline overlay -->
+    <View
+        android:id="@+id/code_black_scanlines"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/code_black_scanlines" />
+
+    <!-- Kernel panic terminal content -->
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:padding="24dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/code_black_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="KERNEL PANIC — CRITICAL SYSTEM FAILURE"
+                android:textColor="#FF1744"
+                android:textSize="20sp"
+                android:textStyle="bold"
+                android:typeface="monospace"
+                android:paddingBottom="16dp" />
+
+            <TextView
+                android:id="@+id/code_black_subtitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="SIGSEGV at 0xDEADBEEF\nMemory address segmentation fault\nIntruder biometrics transmitting to defense command...\nSystem locked. Awaiting authorized override passphrase.\n"
+                android:textColor="#00FF00"
+                android:textSize="14sp"
+                android:typeface="monospace" />
+
+            <TextView
+                android:id="@+id/code_black_tamper"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="TAMPER VIOLATIONS: [0]"
+                android:textColor="#FF1744"
+                android:textSize="16sp"
+                android:textStyle="bold"
+                android:typeface="monospace"
+                android:paddingTop="24dp" />
+
+            <TextView
+                android:id="@+id/code_black_hint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Voice passphrase to disarm: say &quot;override alpha&quot; or &quot;stand down ultron&quot;\nOr tap 4 times rapidly in the top-right corner."
+                android:textColor="#888888"
+                android:textSize="12sp"
+                android:typeface="monospace"
+                android:paddingTop="24dp" />
+
+            <EditText
+                android:id="@+id/code_black_passphrase"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:hint="Enter passphrase"
+                android:textColor="#FFFFFF"
+                android:textColorHint="#444444"
+                android:typeface="monospace"
+                android:paddingTop="24dp" />
+
+            <Button
+                android:id="@+id/code_black_disarm"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="DISARM"
+                android:layout_gravity="center_horizontal"
+                android:paddingTop="16dp" />
+
+        </LinearLayout>
+    </ScrollView>
+
+</FrameLayout>

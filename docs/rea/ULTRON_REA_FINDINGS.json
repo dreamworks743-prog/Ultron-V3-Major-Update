@@ -1,0 +1,105 @@
+{
+  "auditDate": "2026-12-08",
+  "project": "ultron-android-v2",
+  "applicationId": "com.ultron.assistant",
+  "baselineVersionCode": 2,
+  "baselineVersionName": "2.0.0",
+  "findings": [
+    {
+      "id": "REA-001",
+      "area": "agent_orchestration",
+      "severity": "high",
+      "confidence": "high",
+      "title": "Sequential tool loop lacks persistent DAG plans, failure taxonomy, and postcondition reflection",
+      "evidence": [
+        "app/src/main/java/com/ultron/assistant/domain/run/RunExecutor.kt",
+        "app/src/main/java/com/ultron/assistant/domain/pipeline/ToolPipeline.kt"
+      ],
+      "recommendation": "Add BrahmaPlanEngine, TaskPlan persistence, FailureClassifier, parallel safe read-step execution, and postcondition ActionVerifier."
+    },
+    {
+      "id": "REA-002",
+      "area": "project_intelligence",
+      "severity": "high",
+      "confidence": "high",
+      "title": "Capability summary uses 3 UI states instead of explicit 6-state truth matrix",
+      "evidence": [
+        "app/src/main/java/com/ultron/assistant/domain/intelligence/SuperIntelligenceModels.kt",
+        "app/src/main/java/com/ultron/assistant/data/intelligence/SelfKnowledgeEngine.kt"
+      ],
+      "recommendation": "Implement CapabilityTruthState (VERIFIED_WORKING, PARTIALLY_WORKING, IMPLEMENTED_BUT_UNVERIFIED, NOT_IMPLEMENTED, BLOCKED, UNKNOWN) synced to prompt grounding and Developer Studio."
+    },
+    {
+      "id": "REA-003",
+      "area": "governance_security",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "No queryable 4-level audit ledger table for tool governance and verification outcomes",
+      "evidence": [
+        "app/src/main/java/com/ultron/assistant/core/database/UltronDatabase.kt",
+        "app/src/main/java/com/ultron/assistant/domain/pipeline/stages/RiskStage.kt"
+      ],
+      "recommendation": "Add AuditEventEntity and GovernanceLevel (0..3) recording policy, approval hash, execution, and verification status per tool call."
+    },
+    {
+      "id": "REA-004",
+      "area": "memory",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "Personal memory lacks provenance/confidence/scope metadata and dedicated UI screen",
+      "evidence": [
+        "app/src/main/java/com/ultron/assistant/core/database/entity/UserMemoryEntity.kt",
+        "app/src/main/java/com/ultron/assistant/feature/settings/SettingsScreen.kt"
+      ],
+      "recommendation": "Extend user_memory in Room v4, support 6 Blueprint memory categories cleanly, auto-inject learned rules, and add MemoryScreen in drawer."
+    },
+    {
+      "id": "REA-005",
+      "area": "developer_studio",
+      "severity": "high",
+      "confidence": "high",
+      "title": "No Developer Studio screen, Testing Centre, Repair Brief Generator, Verification History, or read-only Source Vault viewer",
+      "evidence": [
+        "scripts/generate_arch_index.py",
+        "app/src/main/java/com/ultron/assistant/feature/intelligence/SuperIntelligenceScreen.kt",
+        "app/src/main/java/com/ultron/assistant/feature/navigation/UltronDestination.kt"
+      ],
+      "recommendation": "Add sanitized build-time source excerpts + snapshotHash in indexer and expose DeveloperStudioScreen from drawer while keeping Chat UI clean."
+    },
+    {
+      "id": "REA-006",
+      "area": "proactive_intelligence",
+      "severity": "medium",
+      "confidence": "high",
+      "title": "No WorkManager proactive review scheduler, quiet-hours guard, or Activity screen",
+      "evidence": [
+        "app/src/main/java/com/ultron/assistant/data/sync/ModelSyncScheduler.kt",
+        "app/src/main/java/com/ultron/assistant/UltronApp.kt"
+      ],
+      "recommendation": "Add ProactiveReviewWorker with battery-not-low constraints and quiet hours, ProactiveInsight persistence, and ActivityScreen."
+    },
+    {
+      "id": "REA-007",
+      "area": "ui_ux",
+      "severity": "low",
+      "confidence": "medium",
+      "title": "Central Ultron emblem is static and Drawer exposes only Super Intelligence and Settings",
+      "evidence": [
+        "app/src/main/java/com/ultron/assistant/feature/designsystem/UltronLogo.kt",
+        "app/src/main/java/com/ultron/assistant/feature/chat/ConversationDrawer.kt"
+      ],
+      "recommendation": "Upgrade UltronLogo to a reactive circular Emblem reflecting live state and wire real Memory, Activity, Permissions, Developer Studio, and Settings drawer destinations."
+    },
+    {
+      "id": "REA-008",
+      "area": "screen_perception",
+      "severity": "info",
+      "confidence": "high",
+      "title": "Live Android screen perception (Accessibility tree / MediaProjection) intentionally omitted in this build",
+      "evidence": [
+        "app/src/main/AndroidManifest.xml"
+      ],
+      "recommendation": "Explicitly classify Screen Accessibility Perception and MediaProjection Screen Capture as NOT_IMPLEMENTED in CapabilityTruthState so Ultron never falsely claims to see other apps."
+    }
+  ]
+}

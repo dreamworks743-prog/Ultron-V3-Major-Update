@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!--
+      A bare platform theme. Compose owns all real styling; this exists so the
+      window has correct colours during the few frames before setContent runs,
+      which prevents the white flash on launch.
+    -->
+    <style name="Theme.Ultron" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/ultron_splash_background</item>
+        <item name="android:statusBarColor">@color/transparent</item>
+        <item name="android:navigationBarColor">@color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <item name="android:windowLayoutInDisplayCutoutMode" tools:targetApi="27">shortEdges</item>
+    </style>
+</resources>

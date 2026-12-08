@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Exported conversation archives (batch 8). -->
+    <cache-path name="exports" path="exports/" />
+    <!-- Attachments copied into app storage before they are sent to a model. -->
+    <files-path name="attachments" path="attachments/" />
+</paths>

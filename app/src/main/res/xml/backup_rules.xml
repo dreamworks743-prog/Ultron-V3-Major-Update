@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Backup is disabled in the manifest (allowBackup="false"). This file exists
+  because fullBackupContent references it, and it documents the intent: nothing
+  Ultron stores should ever leave the device through an automatic backup,
+  because the database holds conversation content and the encrypted
+  preferences hold connection details.
+-->
+<full-backup-content>
+    <exclude domain="database" path="." />
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="file" path="." />
+    <exclude domain="external" path="." />
+</full-backup-content>

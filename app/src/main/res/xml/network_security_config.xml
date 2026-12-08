@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Ollama serves plain HTTP on a LAN address, so cleartext must be permitted.
+  Android's network security config cannot express "private IP ranges only",
+  so cleartext is allowed app-wide here.
+
+  Known trade-off: a request to any http:// host this app is pointed at is
+  unencrypted and readable on the local network. Acceptable because the only
+  plain-HTTP endpoint is a server the user runs themselves (Ollama on this
+  phone at 127.0.0.1, or on their LAN). Gemini and NVIDIA are always https. When the Ultron
+  backend from the architecture plan lands, set cleartextTrafficPermitted to
+  false in base-config and keep an explicit domain-config entry only for the
+  local Ollama host.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <debug-overrides>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </debug-overrides>
+</network-security-config>
