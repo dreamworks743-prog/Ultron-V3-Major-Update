@@ -42,7 +42,8 @@ class TaskClassifier @Inject constructor() {
             needsVision = hasImages,
             needsTools = toolsRequested,
             minContextTokens = requiredContext(promptTokens),
-            kind = kind
+            kind = kind,
+            complexity = classifyComplexity(userText, kind, toolsRequested)
         )
     }
 
@@ -54,6 +55,23 @@ class TaskClassifier @Inject constructor() {
     private fun requiredContext(promptTokens: Int): Int {
         val needed = promptTokens + ANSWER_HEADROOM_TOKENS
         return CONTEXT_LADDER.firstOrNull { it >= needed } ?: needed
+    }
+
+    /**
+     * Complex when the request reads like planning or a multi-step device
+     * task: several clauses, automation verbs, or a coding job. Everything
+     * else stays simple so it can be answered by a fast model.
+     */
+    private fun classifyComplexity(text: String, kind: TaskKind, toolsRequested: Boolean): TaskComplexity {
+        if (kind == TaskKind.CODING) return TaskComplexity.COMPLEX
+        val lower = text.lowercase()
+        val words = text.trim().split(Regex("\\s+")).size
+        val clauses = text.count { it == ',' || it == ';' } + text.split(" and then ").size - 1
+        val planningHits = COMPLEX_HINTS.count { lower.contains(it) }
+        if (planningHits > 0) return TaskComplexity.COMPLEX
+        if (words >= 40 || clauses >= 3) return TaskComplexity.COMPLEX
+        if (toolsRequested && words >= 18) return TaskComplexity.COMPLEX
+        return TaskComplexity.SIMPLE
     }
 
     private fun looksLikeCode(text: String): Boolean {
@@ -72,6 +90,12 @@ class TaskClassifier @Inject constructor() {
         const val ANSWER_HEADROOM_TOKENS = 1_024
 
         val CONTEXT_LADDER = listOf(4_096, 8_192, 16_384, 32_768, 65_536, 131_072)
+
+        private val COMPLEX_HINTS = listOf(
+            "step by step", "multi-step", "plan ", "automate", "book ", "order ",
+            "research", "compare", "analyze", "analyse", "workflow", "and then",
+            "figure out", "strategy", "investigate"
+        )
 
         private val CODE_VERBS = listOf(
             "refactor", "debug", "compile", "implement", "stack trace",

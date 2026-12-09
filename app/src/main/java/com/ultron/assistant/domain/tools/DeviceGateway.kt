@@ -16,6 +16,11 @@ data class InstalledAppInfo(
     val packageName: String
 )
 
+data class ContactMatch(
+    val name: String,
+    val number: String
+)
+
 data class DeviceActionResult(
     val ok: Boolean,
     val message: String,
@@ -37,4 +42,28 @@ interface DeviceGateway {
     suspend fun copyClipboard(text: String): DeviceActionResult
     suspend fun openSettings(section: String? = null): DeviceActionResult
     suspend fun setFlashlight(enabled: Boolean): DeviceActionResult
+
+    /** Reads the address book. Fails with a permission message when not granted. */
+    suspend fun searchContacts(query: String, limit: Int = 5): Result<List<ContactMatch>>
+
+    /** Places a call by contact name or raw number, dialling as a fallback. */
+    suspend fun call(nameOrNumber: String): DeviceActionResult
+
+    /** Sends a message through SMS, WhatsApp, email, or the system share sheet. */
+    suspend fun sendMessage(target: String, message: String, channel: String? = null): DeviceActionResult
+
+    /** Volume, brightness, ringer and media transport keys. */
+    suspend fun controlDevice(action: String, value: Int? = null): DeviceActionResult
+
+    /** Opens the system calendar with a prefilled event the user confirms. */
+    suspend fun manageCalendar(
+        title: String,
+        startMillis: Long?,
+        durationMinutes: Int,
+        location: String?,
+        allDay: Boolean
+    ): DeviceActionResult
+
+    /** Opens turn-by-turn navigation or a map search. */
+    suspend fun navigateTo(destination: String, mode: String? = null): DeviceActionResult
 }

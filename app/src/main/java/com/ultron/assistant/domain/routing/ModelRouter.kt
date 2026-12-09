@@ -126,11 +126,14 @@ class ModelRouter @Inject constructor(
             return UltronResult.Err(UltronError.Validation(msg))
         }
 
-        val best = eligible.maxWithOrNull(compareBy({ score(it, requirements) }, { -it.sizeBytes }))!!
+        val tier = ModelTierRouter.tierFor(requirements, localOnly)
+        val best = eligible.maxWithOrNull(
+            compareBy({ score(it, requirements, tier) }, { -it.sizeBytes })
+        )!!
         return decideFor(
             best,
             requirements,
-            "Chosen automatically for a ${requirements.kind.label()} task",
+            "Chosen automatically for a ${requirements.kind.label()} task (${tier.label} tier)",
             automatic = true
         )
     }
@@ -147,7 +150,7 @@ class ModelRouter @Inject constructor(
      *   +10  a coding-oriented family for a coding task
      *   +5   capabilities verified (prefer the known over the assumed)
      */
-    private fun score(model: ModelRef, requirements: Requirements): Int {
+    private fun score(model: ModelRef, requirements: Requirements, tier: ModelTier): Int {
         var score = 0
         val caps = model.capabilities
 
@@ -159,6 +162,7 @@ class ModelRouter @Inject constructor(
         if (requirements.needsTools && caps.toolCalling) score += 15
         if (requirements.kind == TaskKind.CODING && model.looksLikeCoder()) score += 10
         if (caps.verified) score += 5
+        score += ModelTierRouter.fitnessBonus(model, tier)
 
         return score
     }

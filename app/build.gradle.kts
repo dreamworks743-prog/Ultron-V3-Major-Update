@@ -18,8 +18,8 @@ android {
         applicationId = "com.ultron.assistant"
         minSdk = 28
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0.0"
+        versionCode = 4
+        versionName = "3.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
@@ -188,6 +188,7 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.security.crypto)
     implementation(libs.androidx.biometric)
+    implementation("androidx.profileinstaller:profileinstaller:1.4.0")
 
     testImplementation(libs.junit)
     testImplementation(libs.turbine)

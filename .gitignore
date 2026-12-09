@@ -15,3 +15,5 @@ local.properties
 !debug.keystore
 /app/release/
 /app/schemas/*.json.bak
+
+.kotlin/

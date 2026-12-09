@@ -1,0 +1,5 @@
+HSPLcom/ultron/assistant/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLcom/ultron/assistant/UltronApp;->onCreate()V
+HSPLcom/ultron/assistant/feature/chat/ChatViewModel;-><init>(Lcom/ultron/assistant/domain/run/RunExecutor;)V
+PLcom/ultron/assistant/domain/fastpath/JarvisFastCommandRouter;->tryHandle(Ljava/lang/String;)Lcom/ultron/assistant/domain/fastpath/FastCommandReply;
+HSPLcom/ultron/assistant/domain/run/RunExecutor;->start(Lcom/ultron/assistant/domain/run/RunRequest;)Lcom/ultron/assistant/core/common/UltronResult;

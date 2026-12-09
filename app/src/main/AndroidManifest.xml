@@ -38,9 +38,11 @@
     <!-- Floating overlay window for bubble and HUD — user grants in Settings. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
-    <!-- Contacts for messaging intents. -->
+    <!-- Contacts & telephony for calling and messaging by name. -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.WRITE_CONTACTS" />
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
 
     <!-- SMS triage — user grants notification access explicitly. -->
     <uses-permission android:name="android.permission.READ_SMS" />
@@ -117,9 +119,23 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Share → Ultron target (imported from old project). -->
+            <!-- Share → Ultron: text, images, PDFs and multi-item shares. -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="application/pdf" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="application/pdf" />
+            </intent-filter>
+            <!-- Select text in any app → Ultron. -->
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
@@ -184,7 +200,12 @@
         <!-- Floating bubble / task island — opt-in overlay service. -->
         <service
             android:name=".domain.bubble.UltronBubbleService"
-            android:exported="false" />
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Floating assistant control bubble requested by the user" />
+        </service>
 
         <!-- Quick Settings tile — user adds via system Settings → Quick Settings. -->
         <service
@@ -195,6 +216,12 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+
+        <!-- Voice interaction session surface for the system assistant gesture. -->
+        <service
+            android:name=".domain.system.UltronVoiceSessionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION" />
 
         <provider
             android:name="androidx.core.content.FileProvider"
@@ -233,6 +260,15 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+
+        <!-- One-tap OTP copy from the notification shade. -->
+        <receiver
+            android:name=".domain.notifications.OtpCopyReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.ultron.assistant.COPY_OTP" />
+            </intent-filter>
+        </receiver>
 
     </application>
 </manifest>

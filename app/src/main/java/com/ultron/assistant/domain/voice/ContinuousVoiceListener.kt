@@ -46,6 +46,7 @@ class ContinuousVoiceListener @Inject constructor(
     val error: StateFlow<String?> = _error.asStateFlow()
 
     private var audioRecord: AudioRecord? = null
+    private var echoCanceler: android.media.audiofx.AcousticEchoCanceler? = null
     private var listenThread: Thread? = null
     private var isRunning = false
 
@@ -90,6 +91,8 @@ class ContinuousVoiceListener @Inject constructor(
         isRunning = false
         listenThread?.interrupt()
         listenThread = null
+        echoCanceler?.release()
+        echoCanceler = null
         audioRecord?.release()
         audioRecord = null
         _error.value = null
@@ -107,7 +110,10 @@ class ContinuousVoiceListener @Inject constructor(
             AudioFormat.ENCODING_PCM_16BIT,
             bufferSize
         )
-        audioRecord?.startRecording()
+        audioRecord?.let { record ->
+            echoCanceler = EchoCancellation.attach(record, TAG)
+            record.startRecording()
+        }
     }
 
     private fun runListenLoop() {

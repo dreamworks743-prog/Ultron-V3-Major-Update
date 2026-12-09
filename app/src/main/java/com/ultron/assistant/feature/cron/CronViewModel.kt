@@ -6,6 +6,7 @@ import com.ultron.assistant.data.cron.CronSchedule
 import com.ultron.assistant.data.cron.CronScheduler
 import com.ultron.assistant.data.cron.CronTask
 import com.ultron.assistant.data.cron.CronTaskStore
+import com.ultron.assistant.domain.proactive.MorningBriefingManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.SharingStarted
@@ -28,7 +29,8 @@ data class CronTaskRow(
 
 data class CronUiState(
     val tasks: List<CronTaskRow> = emptyList(),
-    val drafts: List<CronDraft> = emptyList()
+    val drafts: List<CronDraft> = emptyList(),
+    val briefingEnabled: Boolean = false
 )
 
 data class CronDraft(
@@ -43,7 +45,8 @@ data class CronDraft(
 @HiltViewModel
 class CronViewModel @Inject constructor(
     private val store: CronTaskStore,
-    private val scheduler: CronScheduler
+    private val scheduler: CronScheduler,
+    private val briefings: MorningBriefingManager
 ) : ViewModel() {
 
     private val drafts = kotlinx.coroutines.flow.MutableStateFlow<List<CronDraft>>(emptyList())
@@ -51,7 +54,10 @@ class CronViewModel @Inject constructor(
     val state: StateFlow<CronUiState> = kotlinx.coroutines.flow.combine(store.tasks, drafts) { tasks, drafts ->
         CronUiState(
             tasks = tasks.map { it.toRow() },
-            drafts = drafts
+            drafts = drafts,
+            briefingEnabled = tasks.any {
+                it.id == MorningBriefingManager.TASK_ID && it.isActive
+            }
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CronUiState())
 
@@ -119,6 +125,10 @@ class CronViewModel @Inject constructor(
             relayToTelegram = task.relayToTelegram
         )
         drafts.value = drafts.value.filterNot { it.id == id } + draft
+    }
+
+    fun toggleMorningBriefing() {
+        if (briefings.isEnabled()) briefings.disable() else briefings.enable()
     }
 
     private fun CronTask.toRow() = CronTaskRow(

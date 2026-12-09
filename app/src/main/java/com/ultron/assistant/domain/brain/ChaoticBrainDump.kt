@@ -1,7 +1,11 @@
 package com.ultron.assistant.domain.brain
 
 import com.ultron.assistant.core.common.UltronEmoji
+import com.ultron.assistant.data.intelligence.PendingChatPromptBus
+import com.ultron.assistant.data.memory.HermesMemoryStore
 import com.ultron.assistant.domain.intelligence.SelfInvestigationGateway
+import com.ultron.assistant.domain.tools.CalculatorEngine
+import com.ultron.assistant.domain.tools.DeviceGateway
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,7 +30,10 @@ import androidx.lifecycle.viewModelScope
  */
 @HiltViewModel
 class ChaoticBrainDumpViewModel @Inject constructor(
-    private val investigationGateway: SelfInvestigationGateway
+    private val investigationGateway: SelfInvestigationGateway,
+    private val device: DeviceGateway,
+    private val hermes: HermesMemoryStore,
+    private val chatPromptBus: PendingChatPromptBus
 ) : ViewModel() {
 
     private val _pendingDumps = MutableStateFlow<List<BrainDump>>(emptyList())
@@ -172,32 +179,135 @@ class ChaoticBrainDumpViewModel @Inject constructor(
     }
 
     private suspend fun executeSingleIntent(intent: TaskIntent): TaskResult {
+        val text = intent.description.trim()
         return when (intent.type) {
-            TaskType.REMINDER -> {
-                // In production: dispatch to ReminderCreateDraftTool or AlarmClock
-                TaskResult(intent.id, intent.type, TaskStatus.SUCCESS, "Reminder set: ${intent.description}")
-            }
-            TaskType.MESSAGE -> {
-                // In production: dispatch to messaging tool
-                TaskResult(intent.id, intent.type, TaskStatus.SUCCESS, "Message drafted: ${intent.description}")
-            }
-            TaskType.TODO -> {
-                // In production: dispatch to todo tool
-                TaskResult(intent.id, intent.type, TaskStatus.SUCCESS, "Todo added: ${intent.description}")
-            }
-            TaskType.CALCULATION -> {
-                // In production: dispatch to CalculatorEngine
-                TaskResult(intent.id, intent.type, TaskStatus.SUCCESS, "Calculation: ${intent.description}")
-            }
-            TaskType.DEVICE_CONTROL -> {
-                // In production: dispatch to DeviceGateway
-                TaskResult(intent.id, intent.type, TaskStatus.SUCCESS, "Device action: ${intent.description}")
-            }
+            TaskType.REMINDER -> runReminder(intent, text)
+            TaskType.MESSAGE -> runMessage(intent, text)
+            TaskType.TODO -> runTodo(intent, text)
+            TaskType.CALCULATION -> runCalculation(intent, text)
+            TaskType.DEVICE_CONTROL -> runDeviceControl(intent, text)
             TaskType.GENERAL_QUERY -> {
-                TaskResult(intent.id, intent.type, TaskStatus.SUCCESS, "Query received: ${intent.description}")
+                chatPromptBus.enqueue(text)
+                TaskResult(intent.id, intent.type, TaskStatus.QUEUED, "Sent to chat: $text")
             }
         }
     }
+
+    private suspend fun runReminder(intent: TaskIntent, text: String): TaskResult {
+        val relative = RELATIVE_TIME.find(text)
+        if (relative != null) {
+            val amount = relative.groupValues[1].toLongOrNull() ?: 0L
+            val unit = relative.groupValues[2].lowercase()
+            val seconds = when {
+                unit.startsWith("h") -> amount * 3_600L
+                unit.startsWith("s") -> amount
+                else -> amount * 60L
+            }
+            if (seconds <= 0L) {
+                return failed(intent, "Could not read that timer length. Try 'in 20 minutes'.")
+            }
+            val res = device.setTimer(seconds.toInt().coerceAtLeast(1), text.take(80))
+            return if (res.ok) TaskResult(intent.id, intent.type, TaskStatus.SUCCESS, res.message)
+            else failed(intent, res.message)
+        }
+        val clock = CLOCK_TIME.find(text)
+        if (clock != null) {
+            var hour = clock.groupValues[1].toIntOrNull() ?: -1
+            val minute = clock.groupValues[2].toIntOrNull() ?: 0
+            val meridiem = clock.groupValues[3].lowercase()
+            if (hour !in 0..23 || minute !in 0..59) {
+                return failed(intent, "That time does not look valid.")
+            }
+            if (meridiem == "pm" && hour in 1..11) hour += 12
+            if (meridiem == "am" && hour == 12) hour = 0
+            val res = device.setAlarm(hour, minute, text.take(80))
+            return if (res.ok) TaskResult(intent.id, intent.type, TaskStatus.SUCCESS, res.message)
+            else failed(intent, res.message)
+        }
+        return failed(
+            intent,
+            "Tell me when to remind you, e.g. 'in 20 minutes' or 'at 4pm'."
+        )
+    }
+
+    private suspend fun runMessage(intent: TaskIntent, text: String): TaskResult {
+        val lower = text.lowercase()
+        val channel = when {
+            lower.startsWith("whatsapp") || lower.contains(" on whatsapp") -> "whatsapp"
+            lower.contains("email") || lower.contains("mail ") -> "email"
+            else -> "preview"
+        }
+        val body = text
+            .replace(Regex("(?i)^(whatsapp|sms|text|message|send|email|mail)\\s+"), "")
+            .trim()
+        val firstSpace = body.indexOf(' ')
+        if (firstSpace <= 0) {
+            return failed(intent, "Tell me who to message and what to say, e.g. 'text Sarah I am late'.")
+        }
+        val target = body.substring(0, firstSpace).trim()
+        var message = body.substring(firstSpace + 1).trim()
+        message = message.replace(Regex("(?i)^(saying|that|to say|about)\\s+"), "").trim()
+        if (message.isBlank()) {
+            return failed(intent, "What should I say to $target?")
+        }
+        val res = device.sendMessage(target, message, channel)
+        return if (res.ok) TaskResult(intent.id, intent.type, TaskStatus.SUCCESS, res.message)
+        else failed(intent, res.message)
+    }
+
+    private suspend fun runTodo(intent: TaskIntent, text: String): TaskResult {
+        if (text.isBlank()) return failed(intent, "There was nothing to add.")
+        return runCatching {
+            hermes.rememberFact("Task to do: $text")
+            TaskResult(intent.id, intent.type, TaskStatus.SUCCESS, "Saved task: $text")
+        }.getOrElse { failed(intent, it.message ?: "Could not save the task.") }
+    }
+
+    private fun runCalculation(intent: TaskIntent, text: String): TaskResult {
+        val expression = text
+            .replace(Regex("(?i)^(calculate|calc|what is|how much is)\\s*"), "")
+            .trim()
+            .ifBlank { text }
+        return CalculatorEngine.evaluate(expression).fold(
+            onSuccess = { TaskResult(intent.id, intent.type, TaskStatus.SUCCESS, "$expression = $it") },
+            onFailure = { failed(intent, "I could not calculate '$expression'.") }
+        )
+    }
+
+    private suspend fun runDeviceControl(intent: TaskIntent, text: String): TaskResult {
+        val lower = text.lowercase()
+        val res = when {
+            lower.contains("flashlight") || lower.contains("torch") ->
+                device.setFlashlight(!lower.contains("off") && !lower.contains("band"))
+            lower.contains("brightness") -> {
+                val pct = FIRST_NUMBER.find(lower)?.value?.toIntOrNull()
+                    ?: return failed(intent, "Tell me a brightness percentage, e.g. 'brightness 60'.")
+                device.controlDevice("brightness", pct.coerceIn(1, 100))
+            }
+            lower.contains("volume") || lower.contains("louder") || lower.contains("mute") -> {
+                val pct = FIRST_NUMBER.find(lower)?.value?.toIntOrNull()
+                val action = when {
+                    pct != null -> "set_volume"
+                    lower.contains("mute") -> "mute"
+                    lower.contains("down") || lower.contains("kam") -> "volume_down"
+                    else -> "volume_up"
+                }
+                device.controlDevice(action, pct)
+            }
+            lower.contains("do not disturb") || lower.contains("dnd") ->
+                device.controlDevice(if (lower.contains("off")) "dnd_off" else "dnd_on")
+            lower.contains("pause") -> device.controlDevice("pause")
+            lower.contains("next") -> device.controlDevice("next")
+            lower.contains("previous") || lower.contains("prev") -> device.controlDevice("previous")
+            lower.contains("play") -> device.controlDevice("play")
+            else -> return failed(intent, "I could not map that to a device action.")
+        }
+        return if (res.ok) TaskResult(intent.id, intent.type, TaskStatus.SUCCESS, res.message)
+        else failed(intent, res.message)
+    }
+
+    private fun failed(intent: TaskIntent, message: String): TaskResult =
+        TaskResult(intent.id, intent.type, TaskStatus.FAILED, message)
 
     private fun extractIntentSegment(rawText: String, pattern: String): String {
         val lower = rawText.lowercase()
@@ -233,6 +343,12 @@ class ChaoticBrainDumpViewModel @Inject constructor(
         description = description,
         confidence = confidence
     )
+
+    private companion object {
+        val RELATIVE_TIME = Regex("(?i)in\\s+(\\d{1,4})\\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)")
+        val CLOCK_TIME = Regex("(?i)(?:at|@)\\s*(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?")
+        val FIRST_NUMBER = Regex("\\d{1,3}")
+    }
 }
 
 data class BrainDump(

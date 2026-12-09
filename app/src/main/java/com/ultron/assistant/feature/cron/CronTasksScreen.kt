@@ -61,6 +61,7 @@ fun CronRoute(
         onRunNow = viewModel::runNow,
         onEdit = viewModel::edit,
         onRemove = viewModel::remove,
+        onToggleBriefing = viewModel::toggleMorningBriefing,
         onBack = onBack
     )
 }
@@ -77,6 +78,7 @@ fun CronTasksScreen(
     onRunNow: (String) -> Unit,
     onEdit: (String) -> Unit,
     onRemove: (String) -> Unit,
+    onToggleBriefing: () -> Unit,
     onBack: () -> Unit
 ) {
     Scaffold(
@@ -117,6 +119,31 @@ fun CronTasksScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+            item {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Morning briefing", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Every day at 8:00, Ultron checks your calendar, unread messages and active tasks, then reads you a short briefing.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(checked = state.briefingEnabled, onCheckedChange = { onToggleBriefing() })
+                    }
+                }
             }
             items(state.drafts, key = { it.id }) { draft ->
                 DraftCard(

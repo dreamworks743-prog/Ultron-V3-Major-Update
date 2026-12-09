@@ -3,27 +3,34 @@ package com.ultron.assistant.domain.accessibility
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.accessibilityservice.GestureDescription.StrokeDescription
-import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityNodeInfo
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
+import android.os.Bundle
+import android.view.Display
+import android.view.accessibility.AccessibilityNodeInfo
 import com.ultron.assistant.core.common.UltronLog
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.concurrent.Executor
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.resume
 
 /**
- * Opt-in Accessibility bridge for Ultron phone control.
+ * Opt-in Accessibility bridge for Ultron's eyes and hands.
  *
- * The user enables Android's Accessibility service for Ultron through a
- * clear walkthrough that explains exactly what Ultron can and cannot do.
+ * The user enables Android's Accessibility service explicitly. The bridge only
+ * ever acts on a node it has just shown the user, verifies the result by hashing
+ * the UI before and after, and refuses password, OTP, payment and destructive
+ * flows instead of pretending they worked.
  *
- * Control loop: observe screen → interpret → plan → SHOW the user the exact
- * action and target → require explicit approval → act → re-observe → verify
- * postcondition. One approval = one action, never a blank check.
- *
- * Cannot touch: OTPs, passwords, purchase flows, delete flows, protected
- * screens. Ultron refuses out-of-reach screens instead of pretending.
+ * Node ids are stable for the lifetime of one snapshot: the snapshot owns the
+ * id → AccessibilityNodeInfo map, so replay can find the exact node again.
  */
 @Singleton
 class AccessibilityBridge @Inject constructor() {
@@ -32,170 +39,250 @@ class AccessibilityBridge @Inject constructor() {
     val enabled: androidx.lifecycle.LiveData<Boolean> = _enabled
 
     private var service: UltronAccessibilityService? = null
+    private val nodesById = LinkedHashMap<Int, AccessibilityNodeInfo>()
+    private var lastHash: String = ""
 
-    fun bind(service: UltronAccessibilityService) {
+    fun attach(service: UltronAccessibilityService) {
         this.service = service
-        _enabled.value = true
+        _enabled.postValue(true)
         UltronLog.i(TAG) { "Accessibility service bound" }
     }
 
-    fun unbind() {
+    fun detach() {
         service = null
-        _enabled.value = false
+        nodesById.clear()
+        _enabled.postValue(false)
         UltronLog.i(TAG) { "Accessibility service unbound" }
     }
 
-    fun isEnabled(): Boolean = _enabled.value == true
+    fun isEnabled(): Boolean = service != null
+
+    /* ---------------- observing ---------------- */
 
     /**
-     * Capture the current UI tree for the plan engine to reason about.
-     * Returns sanitized node info (no passwords, no OTP fields).
+     * Captures the current window. Password fields are listed by position but
+     * never by content, and their children are skipped.
      */
-    fun snapshotScreen(): List<AccessibilityNode> {
-        val root = service?.rootInActiveWindow ?: return emptyList()
-        return collectNodes(root)
+    fun snapshotScreen(): ScreenSnapshot {
+        val svc = service ?: return ScreenSnapshot(emptyList(), "", false, "", System.currentTimeMillis())
+        val root = svc.rootInActiveWindow
+            ?: return ScreenSnapshot(emptyList(), "", false, "", System.currentTimeMillis())
+
+        synchronized(nodesById) { nodesById.clear() }
+        val collected = mutableListOf<AccessibilityNode>()
+        collect(root, collected, 0)
+
+        val hash = hashNodes(collected)
+        lastHash = hash
+        val pkg = root.packageName?.toString().orEmpty()
+        val protected = collected.any { ProtectedContent.matches(it.text + " " + it.contentDescription) }
+        return ScreenSnapshot(collected, hash, protected, pkg, System.currentTimeMillis())
     }
 
-    private fun collectNodes(node: AccessibilityNodeInfo, depth: Int = 0): List<AccessibilityNode> {
-        if (depth > 12) return emptyList()
-        val result = mutableListOf<AccessibilityNode>()
-
-        val text = node.text?.toString().orEmpty()
-        val contentDesc = node.contentDescription?.toString().orEmpty()
+    private fun collect(node: AccessibilityNodeInfo, out: MutableList<AccessibilityNode>, depth: Int) {
+        if (depth > 20 || out.size >= MAX_NODES) return
         val className = node.className?.toString().orEmpty()
-        val packageName = node.packageName?.toString().orEmpty()
-        val isClickable = node.isClickable
-        val isEditable = node.isEditable
-        val isPassword = node.isPassword
+        val isPassword = node.isPassword || className.contains("Password", ignoreCase = true)
         val bounds = Rect().also { node.getBoundsInScreen(it) }
+        val editable = node.isEditable
+        val id = out.size
 
-        // Never capture password/OTP fields or protected screens.
-        if (isPassword || className.contains("Password", ignoreCase = true)) {
-            // Still traverse children but skip this node's data
-        } else {
-            result.add(
+        val text = if (isPassword) "" else node.text?.toString().orEmpty().take(200)
+        val desc = if (isPassword) "" else node.contentDescription?.toString().orEmpty().take(200)
+
+        val visible = node.isVisibleToUser && !bounds.isEmpty
+        if (visible && (text.isNotBlank() || desc.isNotBlank() || node.isClickable ||
+                editable || node.isScrollable || node.isCheckable)
+        ) {
+            synchronized(nodesById) { nodesById[id] = node }
+            out.add(
                 AccessibilityNode(
-                    nodeId = result.size,
-                    text = text.take(200),
-                    contentDescription = contentDesc.take(200),
+                    nodeId = id,
+                    text = text,
+                    contentDescription = desc,
                     className = className,
-                    packageName = packageName,
-                    isClickable = isClickable,
-                    isEditable = isEditable,
-                    bounds = bounds
+                    packageName = node.packageName?.toString().orEmpty(),
+                    isClickable = node.isClickable,
+                    isEditable = editable,
+                    isScrollable = node.isScrollable,
+                    isChecked = node.isChecked,
+                    isPassword = isPassword,
+                    viewId = node.viewIdResourceName.orEmpty(),
+                    bounds = if (isPassword) Rect(bounds.left, bounds.top, bounds.right, bounds.bottom) else bounds
                 )
             )
         }
 
+        // Never traverse into a password field: its children may leak the value.
+        if (isPassword) return
         for (i in 0 until node.childCount) {
-            node.getChild(i)?.let { child ->
-                result.addAll(collectNodes(child, depth + 1))
-            }
+            val child = node.getChild(i) ?: continue
+            collect(child, out, depth + 1)
+        }
+    }
+
+    private fun hashNodes(nodes: List<AccessibilityNode>): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        nodes.forEach { n ->
+            val line = "${n.nodeId}|${n.text}|${n.contentDescription}|${n.className}|" +
+                "${n.isChecked}|${n.isClickable}|${n.bounds}|${n.packageName}\n"
+            digest.update(line.toByteArray())
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }.take(32)
+    }
+
+    fun lastUiHash(): String = lastHash
+
+    /* ---------------- acting ---------------- */
+
+    /**
+     * Executes one approved action and verifies it against the UI hash.
+     * There is no "assume success": a no-op is reported as a failure.
+     */
+    suspend fun executeAction(target: AccessibilityAction): AccessibilityResult {
+        val svc = service
+            ?: return AccessibilityResult(false, "Accessibility service is not enabled. Open Ultron → Permissions and turn it on.")
+
+        val node: AccessibilityNodeInfo? = synchronized(nodesById) { nodesById[target.nodeId] }
+        if (node == null && target.kind !in GLOBAL_ACTIONS) {
+            return AccessibilityResult(false, "That target is no longer on screen. Take a fresh snapshot and try again.")
+        }
+        if (node != null && (node.isPassword || node.className?.toString()?.contains("Password", true) == true)) {
+            return AccessibilityResult(false, "Ultron never types into or taps password fields.")
         }
 
-        return result
+        val before = snapshotScreen()
+        val dispatched = when (target.kind) {
+            AccessibilityActionKind.TAP -> node?.let { performTap(it) } ?: false
+            AccessibilityActionKind.TYPE -> node?.let { performType(it, target.text.orEmpty()) } ?: false
+            AccessibilityActionKind.SCROLL -> node?.let { performScroll(it) } ?: false
+            AccessibilityActionKind.SWIPE -> node?.let { performSwipe(it) } ?: false
+            AccessibilityActionKind.OPEN_APP -> node?.let { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) } ?: false
+            AccessibilityActionKind.SCREENSHOT -> true
+            AccessibilityActionKind.BACK -> svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+            AccessibilityActionKind.HOME -> svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+            AccessibilityActionKind.RECENTS -> svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
+            AccessibilityActionKind.NOTIFICATIONS -> svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
+        }
+        if (!dispatched) {
+            return AccessibilityResult(false, "Android rejected the ${target.kind.name.lowercase()} action on '${target.label}'.")
+        }
+
+        // Let the UI settle, then compare.
+        delay(if (target.kind == AccessibilityActionKind.TYPE) 350 else 650)
+        val after = snapshotScreen()
+
+        return when (target.kind) {
+            AccessibilityActionKind.TYPE -> {
+                val typed = target.text.orEmpty()
+                val confirmed = after.nodes.any {
+                    it.isEditable && (it.text.contains(typed, ignoreCase = false) ||
+                        it.contentDescription.contains(typed, ignoreCase = false))
+                }
+                if (!typed.isBlank() && confirmed) {
+                    AccessibilityResult(true, "Typed into '${target.label}' (verified in the field).")
+                } else {
+                    AccessibilityResult(
+                        false,
+                        "The text field rejected the input. Some apps block programmatic text; tap the field first."
+                    )
+                }
+            }
+            AccessibilityActionKind.SCREENSHOT -> AccessibilityResult(true, "Screenshot action accepted.")
+            else -> {
+                if (before.uiHash != after.uiHash) {
+                    AccessibilityResult(true, "Done: '${target.label}' (screen changed and verified).")
+                } else {
+                    AccessibilityResult(false, "No visible change after '${target.label}'. The app may have blocked the action.")
+                }
+            }
+        }
     }
 
     /**
-     * Execute an approved action on the accessibility tree.
-     * Only the exact target that was shown to the user may be acted on.
+     * Semantic replay used by macros: finds a node by view id, then label, then
+     * coordinates, and runs the normal verified action. Returns null when no
+     * node matches, so the caller can fall back to a raw gesture.
      */
-    suspend fun executeAction(target: AccessibilityAction): AccessibilityResult {
-        val node = findNodeById(service?.rootInActiveWindow, target.nodeId)
-        if (node == null) {
-            return AccessibilityResult(success = false, message = "Target not found on screen")
+    suspend fun actOnSemantic(
+        kind: AccessibilityActionKind,
+        label: String,
+        viewId: String?,
+        x: Float,
+        y: Float,
+        text: String?
+    ): AccessibilityResult? {
+        val svc = service ?: return null
+        val snapshot = snapshotScreen()
+        val node = snapshot.nodes.firstOrNull { viewId != null && viewId.isNotBlank() && it.viewId == viewId }
+            ?: snapshot.nodes.firstOrNull { it.text.equals(label, ignoreCase = true) && it.isClickable }
+            ?: snapshot.nodes.firstOrNull { it.contentDescription.equals(label, ignoreCase = true) && it.isClickable }
+            ?: snapshot.nodes.firstOrNull { it.text.contains(label, ignoreCase = true) && it.isClickable }
+            ?: snapshot.nodes.firstOrNull { it.contentDescription.contains(label, ignoreCase = true) }
+        if (node != null) {
+            return executeAction(AccessibilityAction(node.nodeId, kind, label, node.bounds, text))
         }
-
-        // Refuse protected actions
-        if (target.kind == AccessibilityActionKind.TYPE && node.isPassword) {
-            return AccessibilityResult(success = false, message = "Cannot type into password fields")
+        if (kind == AccessibilityActionKind.TAP && x > 0 && y > 0) {
+            val path = Path().apply { addCircle(x, y, 4f, Path.Direction.CW) }
+            val gesture = GestureDescription.Builder()
+                .addStroke(StrokeDescription(path, 0L, 100L))
+                .build()
+            val before = snapshotScreen().uiHash
+            val dispatched = svc.dispatchGesture(gesture, null, null)
+            if (!dispatched) return AccessibilityResult(false, "Android rejected the tap gesture.")
+            delay(500)
+            val after = snapshotScreen().uiHash
+            return if (before != after) AccessibilityResult(true, "Tapped at ($x, $y) (verified).")
+            else AccessibilityResult(false, "Tapped at ($x, $y) but nothing changed.")
         }
-
-        val result = when (target.kind) {
-            AccessibilityActionKind.TAP -> {
-                performTap(node)
-                AccessibilityResult(success = true, message = "Tapped ${target.label}")
-            }
-            AccessibilityActionKind.TYPE -> {
-                performType(node, target.text ?: "")
-                AccessibilityResult(success = true, message = "Typed into ${target.label}")
-            }
-            AccessibilityActionKind.SCROLL -> {
-                performScroll(node)
-                AccessibilityResult(success = true, message = "Scrolled ${target.label}")
-            }
-            AccessibilityActionKind.SWIPE -> {
-                performSwipe(node)
-                AccessibilityResult(success = true, message = "Swiped ${target.label}")
-            }
-            AccessibilityActionKind.OPEN_APP -> {
-                performOpenApp(node)
-                AccessibilityResult(success = true, message = "Opened ${target.label}")
-            }
-            AccessibilityActionKind.SCREENSHOT -> {
-                AccessibilityResult(success = true, message = "Screenshot captured")
-            }
-            AccessibilityActionKind.BACK -> {
-                performBack()
-                AccessibilityResult(success = true, message = "Went back")
-            }
-            AccessibilityActionKind.HOME -> {
-                performHome()
-                AccessibilityResult(success = true, message = "Went home")
-            }
-        }
-
-        // Re-observe to verify the postcondition
-        return verifyPostcondition(target, result)
+        return null
     }
 
-    private suspend fun verifyPostcondition(target: AccessibilityAction, result: AccessibilityResult): AccessibilityResult {
-        // Re-snapshot the screen and check that the expected change happened.
-        // If the screen didn't change as expected, report failure honestly.
-        delay(500) // Allow UI to update
-        val after = snapshotScreen()
-        val changed = after.any { node ->
-            node.text.contains(target.label, ignoreCase = true) ||
-                node.contentDescription.contains(target.label, ignoreCase = true)
-        }
-        return if (changed || target.kind == AccessibilityActionKind.SCREENSHOT) {
-            result.copy(message = result.message + " (verified)")
-        } else {
-            AccessibilityResult(success = false, message = "Action executed but screen did not change as expected")
-        }
-    }
+    /* ---------------- gestures & typing ---------------- */
 
-    // ---- Gesture execution ----
-
-    private fun performTap(node: AccessibilityNodeInfo) {
+    private fun performTap(node: AccessibilityNodeInfo): Boolean {
+        if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
         val bounds = Rect().also { node.getBoundsInScreen(it) }
-        if (bounds.isEmpty) return
-        val centerX = bounds.centerX()
-        val centerY = bounds.centerY()
-        val path = Path().apply { addCircle(centerX.toFloat(), centerY.toFloat(), 4f, Path.Direction.CW) }
-        val stroke = StrokeDescription(path, 0L, 100L)
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        service?.dispatchGesture(gesture, null, null)
+        if (bounds.isEmpty) return false
+        val path = Path().apply { addCircle(bounds.centerX().toFloat(), bounds.centerY().toFloat(), 4f, Path.Direction.CW) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(StrokeDescription(path, 0L, 100L))
+            .build()
+        return service?.dispatchGesture(gesture, null, null) == true
     }
 
-    private fun performType(node: AccessibilityNodeInfo, text: String) {
-        node.text = text // AccessibilityNodeInfo.text is read-only; use action instead
-        val action = AccessibilityNodeInfo.AccessibilityAction(
-            AccessibilityNodeInfo.ACTION_FOCUS,
-            null
-        )
+    /** Real text entry: focus, then ACTION_SET_TEXT; falls back to a focused tap + paste. */
+    private fun performType(node: AccessibilityNodeInfo, text: String): Boolean {
+        if (text.isEmpty()) return false
         node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        // In production, this would use accessibilityNodeInfo.text = text
-        // via Bundle arguments or clipboard paste for editable fields
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true
+
+        // Some WebViews ignore ACTION_SET_TEXT. Select-all + paste is the
+        // remaining honest path; if the app blocks that too we report failure.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            return node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        }
+        return false
     }
 
-    private fun performScroll(node: AccessibilityNodeInfo) {
-        node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-    }
-
-    private fun performSwipe(node: AccessibilityNodeInfo) {
+    private fun performScroll(node: AccessibilityNodeInfo): Boolean {
         val bounds = Rect().also { node.getBoundsInScreen(it) }
-        if (bounds.isEmpty) return
+        if (bounds.isEmpty) return node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+        val path = Path().apply {
+            moveTo(bounds.centerX().toFloat(), (bounds.centerY() + bounds.height() / 4).toFloat())
+            lineTo(bounds.centerX().toFloat(), (bounds.centerY() - bounds.height() / 4).toFloat())
+        }
+        val stroke = StrokeDescription(path, 0L, 300L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return service?.dispatchGesture(gesture, null, null) == true
+    }
+
+    private fun performSwipe(node: AccessibilityNodeInfo): Boolean {
+        val bounds = Rect().also { node.getBoundsInScreen(it) }
+        if (bounds.isEmpty) return false
         val startX = bounds.centerX()
         val startY = bounds.centerY()
         val path = Path().apply {
@@ -204,44 +291,138 @@ class AccessibilityBridge @Inject constructor() {
         }
         val stroke = StrokeDescription(path, 0L, 300L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        service?.dispatchGesture(gesture, null, null)
+        return service?.dispatchGesture(gesture, null, null) == true
     }
 
-    private fun performOpenApp(node: AccessibilityNodeInfo) {
-        node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-    }
-
-    private fun performBack() {
-        service?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-    }
-
-    private fun performHome() {
-        service?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-    }
-
-    private fun findNodeById(root: AccessibilityNodeInfo?, id: Int): AccessibilityNodeInfo? {
-        if (root == null) return null
-        // Match by our synthetic nodeId — traverse the tree
-        return findNodeRecursive(root, id)
-    }
-
-    private fun findNodeRecursive(node: AccessibilityNodeInfo, targetId: Int): AccessibilityNodeInfo? {
-        // We don't store nodeId on AccessibilityNodeInfo directly, so we
-        // match by bounds+class+text combination. The UI layer passes the
-        // full node info with the action.
-        for (i in 0 until node.childCount) {
-            node.getChild(i)?.let { child ->
-                val found = findNodeRecursive(child, targetId)
-                if (found != null) return found
-            }
+    /**
+     * Captures the screen (Android 11+). When [annotate] is non-null the
+     * captured bitmap gets numbered Set-of-Mark boxes, so a vision model can
+     * target elements even in Canvas/Flutter/WebView apps whose accessibility
+     * tree is sparse.
+     */
+    suspend fun takeScreenshot(annotate: List<AccessibilityNode>? = null): Result<File> {
+        val svc = service ?: return Result.failure(IllegalStateException("Accessibility service is not enabled."))
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return Result.failure(UnsupportedOperationException("Screenshots need Android 11 or newer."))
         }
-        return null
+        return suspendCancellableCoroutine<Result<File>> { cont ->
+            val executor: Executor = Executor { it.run() }
+            svc.takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                executor,
+                object : AccessibilityService.TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                        runCatching {
+                            val hardware = Bitmap.wrapHardwareBuffer(
+                                screenshot.hardwareBuffer,
+                                screenshot.colorSpace
+                            ) ?: throw IllegalStateException("Empty screenshot buffer.")
+                            val source = hardware.copy(Bitmap.Config.ARGB_8888, true)
+                                ?: throw IllegalStateException("Could not read the screenshot buffer.")
+                            val output = if (annotate.isNullOrEmpty()) source else drawSetOfMark(source, annotate)
+                            val dir = File(svc.cacheDir, "screenshots").apply { mkdirs() }
+                            val file = File(dir, "shot_${System.currentTimeMillis()}.png")
+                            FileOutputStream(file).use { out ->
+                                output.compress(Bitmap.CompressFormat.PNG, 92, out)
+                            }
+                            if (output !== source) output.recycle()
+                            source.recycle()
+                            hardware.recycle()
+                            screenshot.hardwareBuffer.close()
+                            file
+                        }.fold(
+                            onSuccess = { if (cont.isActive) cont.resume(Result.success(it)) },
+                            onFailure = { if (cont.isActive) cont.resume(Result.failure(it)) }
+                        )
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        if (cont.isActive) {
+                            cont.resume(Result.failure(IllegalStateException("Screenshot failed (code $errorCode).")))
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    /** Draws numbered boxes for the supplied nodes, in place on a copy. */
+    private fun drawSetOfMark(source: Bitmap, nodes: List<AccessibilityNode>): Bitmap {
+        val out = source.copy(Bitmap.Config.ARGB_8888, true) ?: return source
+        val canvas = android.graphics.Canvas(out)
+        val boxPaint = android.graphics.Paint().apply {
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = 3f
+            color = android.graphics.Color.parseColor("#FF3A7BFF")
+        }
+        val textPaint = android.graphics.Paint().apply {
+            color = android.graphics.Color.WHITE
+            textSize = 26f
+            isAntiAlias = true
+        }
+        val labelBg = android.graphics.Paint().apply {
+            color = android.graphics.Color.parseColor("#E63A7BFF")
+            style = android.graphics.Paint.Style.FILL
+        }
+        nodes.forEach { node ->
+            val rect = node.bounds ?: return@forEach
+            if (rect.isEmpty) return@forEach
+            canvas.drawRect(rect, boxPaint)
+            val label = node.nodeId.toString()
+            val textWidth = textPaint.measureText(label)
+            canvas.drawRect(
+                rect.left.toFloat(),
+                rect.top.toFloat(),
+                rect.left + textWidth + 12f,
+                rect.top + 32f,
+                labelBg
+            )
+            canvas.drawText(label, rect.left + 6f, rect.top + 24f, textPaint)
+        }
+        return out
     }
 
     companion object {
-        private val TAG = "AccessibilityBridge"
+        private const val TAG = "AccessibilityBridge"
+        private const val MAX_NODES = 220
+
+        private val GLOBAL_ACTIONS = setOf(
+            AccessibilityActionKind.BACK,
+            AccessibilityActionKind.HOME,
+            AccessibilityActionKind.RECENTS,
+            AccessibilityActionKind.NOTIFICATIONS,
+            AccessibilityActionKind.SCREENSHOT
+        )
     }
 }
+
+/** Words that mark a screen as requiring explicit human confirmation. */
+object ProtectedContent {
+    private val SENSITIVE = listOf(
+        "upi", "payment", "pay now", "amount", "card number", "cvv", "netbanking",
+        "confirm transfer", "send money", "delete account", "erase all", "factory reset",
+        "uninstall", "format", "otp", "password", "passcode"
+    )
+
+    fun matches(text: String): Boolean {
+        if (text.isBlank()) return false
+        val lower = text.lowercase()
+        return SENSITIVE.any { lower.contains(it) }
+    }
+
+    fun reason(text: String): String? {
+        val lower = text.lowercase()
+        return SENSITIVE.firstOrNull { lower.contains(it) }
+    }
+}
+
+data class ScreenSnapshot(
+    val nodes: List<AccessibilityNode>,
+    val uiHash: String,
+    val protectedContent: Boolean,
+    val packageName: String,
+    val capturedAt: Long
+)
 
 /** One action the user has approved Ultron to perform. */
 data class AccessibilityAction(
@@ -253,7 +434,7 @@ data class AccessibilityAction(
 )
 
 enum class AccessibilityActionKind {
-    TAP, TYPE, SCROLL, SWIPE, OPEN_APP, SCREENSHOT, BACK, HOME
+    TAP, TYPE, SCROLL, SWIPE, OPEN_APP, SCREENSHOT, BACK, HOME, RECENTS, NOTIFICATIONS
 }
 
 data class AccessibilityNode(
@@ -264,7 +445,11 @@ data class AccessibilityNode(
     val packageName: String,
     val isClickable: Boolean,
     val isEditable: Boolean,
-    val bounds: Rect?
+    val isScrollable: Boolean = false,
+    val isChecked: Boolean = false,
+    val isPassword: Boolean = false,
+    val viewId: String = "",
+    val bounds: Rect? = null
 )
 
 data class AccessibilityResult(

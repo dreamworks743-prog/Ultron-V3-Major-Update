@@ -47,6 +47,7 @@ class WakeWordDetector @Inject constructor(
     val error: StateFlow<String?> = _error.asStateFlow()
 
     private var audioRecord: AudioRecord? = null
+    private var echoCanceler: android.media.audiofx.AcousticEchoCanceler? = null
     private var detectionThread: Thread? = null
     private var isRunning = false
     private var _wakeWordPhrase = ""
@@ -91,6 +92,8 @@ class WakeWordDetector @Inject constructor(
         isRunning = false
         detectionThread?.interrupt()
         detectionThread = null
+        echoCanceler?.release()
+        echoCanceler = null
         audioRecord?.release()
         audioRecord = null
         _detected.value = null
@@ -109,7 +112,10 @@ class WakeWordDetector @Inject constructor(
             AudioFormat.ENCODING_PCM_16BIT,
             bufferSize
         )
-        audioRecord?.startRecording()
+        audioRecord?.let { record ->
+            echoCanceler = EchoCancellation.attach(record, TAG)
+            record.startRecording()
+        }
     }
 
     private suspend fun runDetectionLoop() {

@@ -126,6 +126,7 @@ class RunExecutor @Inject constructor(
     private val plans: PlanRepository,
     private val verifier: ActionVerifier,
     private val audit: AuditRepository,
+    private val toolSubsetRouter: ToolSubsetRouter,
     @ApplicationScope private val scope: CoroutineScope
 ) {
 
@@ -311,11 +312,27 @@ class RunExecutor @Inject constructor(
             // only when the user asked for them. The router already enforced
             // the first condition; checking again keeps a stale cache honest.
             val offerTools = request.useTools && model?.capabilities?.toolCalling == true
-            val schemas = if (offerTools) {
-                toolRegistry.offered().map {
-                    ToolSchema(name = it.id, description = it.description, parametersJson = it.inputSchema.toString())
-                }
+            // Dynamic tool router: only the compact packs that can answer this
+            // turn are serialized. Sending all 50+ schemas cost 3.5k–5k input
+            // tokens per turn and made small local models mis-call tools.
+            val toolSelection = toolSubsetRouter.select(request.userText.orEmpty())
+            val offeredManifests = if (offerTools) {
+                toolSubsetRouter.filter(toolRegistry.offered(), request.userText.orEmpty())
             } else emptyList()
+            val schemas = offeredManifests.map {
+                ToolSchema(name = it.id, description = it.description, parametersJson = it.inputSchema.toString())
+            }
+            if (offerTools) {
+                runs.event(
+                    runId,
+                    RunEventType.RUN_STATE_CHANGED,
+                    json(
+                        "tool_packs" to toolSelection.reason,
+                        "tools_offered" to offeredManifests.size,
+                        "tools_total" to toolRegistry.offered().size
+                    )
+                )
+            }
 
             if (offerTools) {
                 meter = RunMeter(budgetFrom(settingsAll), startedAt)
@@ -337,12 +354,14 @@ class RunExecutor @Inject constructor(
                 memDef.await() to ruleDef.await()
             }
 
-            val groundedSystemPrompt = buildString {
-                append(rawSettings.systemPrompt)
+            // KV-cache stability: the system prompt is frozen for the whole
+            // conversation. Everything that changes per turn (Hermes delta,
+            // recalled memories, screen/time context, dropped-history summary,
+            // self-investigation evidence) goes into one turn-context block
+            // appended immediately before the newest user message. Providers
+            // can then reuse the identical prefix instead of re-processing it.
+            val turnContextBlock = buildString {
                 append(hermes.buildSystemPromptBlock())
-                if (request.voiceMode) {
-                    append("\n\n").append(VOICE_STYLE_PROMPT)
-                }
                 if (learnedRules.isNotEmpty()) {
                     append("\n\n[Learned rules & explicit instructions]")
                     learnedRules.forEach { rule ->
@@ -355,10 +374,6 @@ class RunExecutor @Inject constructor(
                         append("\n- (${m.category}) ${m.content}")
                     }
                 }
-                append(
-                    "\n\n[Ultron truthfulness rule]\n" +
-                        "Never claim you completed an action, ran a test, read another app's screen, or remembered something unless grounded by real tool evidence or stored memory."
-                )
                 context.droppedSummary?.let { append("\n\n").append(it) }
                 val query = request.userText
                 if (query != null && selfGrounder.shouldInvestigate(query)) {
@@ -384,11 +399,23 @@ class RunExecutor @Inject constructor(
                         }
                     )
                 }
+            }.trim()
+
+            val staticSystemPrompt = buildString {
+                append(rawSettings.systemPrompt)
+                if (request.voiceMode) {
+                    append("\n\n").append(VOICE_STYLE_PROMPT)
+                }
+                append(
+                    "\n\n[Ultron truthfulness rule]\n" +
+                        "Never claim you completed an action, ran a test, read another app's screen, or remembered something unless grounded by real tool evidence or stored memory."
+                )
+                append(toolSubsetRouter.staticPackDescription())
             }
-            val base = if (groundedSystemPrompt == rawSettings.systemPrompt) {
+            val base = if (staticSystemPrompt == rawSettings.systemPrompt) {
                 rawSettings
             } else {
-                rawSettings.copy(systemPrompt = groundedSystemPrompt)
+                rawSettings.copy(systemPrompt = staticSystemPrompt)
             }
             val persona = personaStore.byId(request.personaId)
             val settings = if (persona == null) {
@@ -418,6 +445,14 @@ class RunExecutor @Inject constructor(
             }
 
             val turns = context.turns.toMutableList()
+            if (turnContextBlock.isNotBlank()) {
+                val contextTurn = ChatTurn(
+                    role = MessageRole.USER,
+                    content = "[Turn context — background only, not a new user request]\n" + turnContextBlock
+                )
+                val at = turns.indexOfLast { it.role == MessageRole.USER }
+                if (at >= 0) turns.add(at, contextTurn) else turns.add(contextTurn)
+            }
             if (request.attachmentIds.isNotEmpty()) {
                 // Only the newest message's images are sent: re-sending every
                 // earlier picture on each turn would burn the context window.
@@ -747,6 +782,7 @@ class RunExecutor @Inject constructor(
         val approvalHash = manifest?.let { ApprovalHash.of(it.id, it.version, call.input) }
 
         runs.event(runId, RunEventType.TOOL_STARTED, json("toolId" to call.toolId, "governance" to governance.level))
+        registry.report(runId, "Running ${call.toolId.replace('.', ' ')}")
 
         var outcome = pipeline.run(call, toolContext, conversationId)
         var pauses = 0
@@ -761,6 +797,7 @@ class RunExecutor @Inject constructor(
 
             runs.setState(runId, RunState.AWAITING_APPROVAL)
             runs.event(runId, RunEventType.TOOL_AWAITING_APPROVAL, json("toolId" to call.toolId, "hash" to hash))
+            registry.report(runId, "Waiting for approval: ${call.toolId.replace('.', ' ')}")
 
             val answered = withTimeoutOrNull(ApprovalRequest.TTL_MS + APPROVAL_GRACE_MS) {
                 approvals.pending.first { it?.hash != hash }

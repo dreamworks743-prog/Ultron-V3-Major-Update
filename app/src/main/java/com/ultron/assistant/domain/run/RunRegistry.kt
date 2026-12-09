@@ -24,6 +24,10 @@ class RunRegistry @Inject constructor() {
     private val _active = MutableStateFlow<Set<String>>(emptySet())
     val activeRuns: StateFlow<Set<String>> = _active.asStateFlow()
 
+    /** One honest line describing what the active run is doing right now. */
+    private val _status = MutableStateFlow<String?>(null)
+    val status: StateFlow<String?> = _status.asStateFlow()
+
     fun register(runId: String, conversationId: String, job: Job) {
         jobs[runId] = job
         byConversation[conversationId] = runId
@@ -35,6 +39,12 @@ class RunRegistry @Inject constructor() {
         jobs.remove(runId)
         byConversation.remove(conversationId, runId)
         _active.value = jobs.keys.toSet()
+        if (jobs.isEmpty()) _status.value = null
+    }
+
+    /** Updates the floating HUD label. Ignored for runs that already ended. */
+    fun report(runId: String, label: String) {
+        if (jobs.containsKey(runId)) _status.value = label
     }
 
     fun activeRunFor(conversationId: String): String? = byConversation[conversationId]

@@ -57,6 +57,40 @@ class JarvisFastCommandRouter @Inject constructor(
                     return flashlightReply(false)
                 lower == "what do you remember about me" || lower == "show my memory" || lower == "show my memories" ->
                     return listMemoriesReply()
+                lower in VOLUME_UP_WORDS -> return deviceControlReply("volume_up")
+                lower in VOLUME_DOWN_WORDS -> return deviceControlReply("volume_down")
+                lower in MUTE_WORDS -> return deviceControlReply("mute")
+                lower in UNMUTE_WORDS -> return deviceControlReply("unmute")
+                lower in SILENT_WORDS -> return deviceControlReply("ringer_silent")
+                lower in VIBRATE_WORDS -> return deviceControlReply("ringer_vibrate")
+                lower in NORMAL_RINGER_WORDS -> return deviceControlReply("ringer_normal")
+                lower in PLAY_WORDS -> return deviceControlReply("play")
+                lower in PAUSE_WORDS -> return deviceControlReply("pause")
+                lower in NEXT_TRACK_WORDS -> return deviceControlReply("next")
+                lower in PREV_TRACK_WORDS -> return deviceControlReply("previous")
+                lower in DND_ON_WORDS -> return deviceControlReply("dnd_on")
+                lower in DND_OFF_WORDS -> return deviceControlReply("dnd_off")
+            }
+
+            // "volume 40" / "volume 40 percent" / "brightness 70"
+            VOLUME_SET_NATURAL.matchEntire(lower)?.let { m ->
+                val pct = m.groupValues[1].toIntOrNull()
+                if (pct != null) return deviceControlReply("set_volume", pct.coerceIn(0, 100))
+            }
+            BRIGHTNESS_SET_NATURAL.matchEntire(lower)?.let { m ->
+                val pct = m.groupValues[1].toIntOrNull()
+                if (pct != null) return deviceControlReply("brightness", pct.coerceIn(1, 100))
+            }
+
+            // "call Amit" / "dial 98765 43210"
+            CALL_NATURAL.matchEntire(raw)?.let { m ->
+                val target = m.groupValues[1].trim()
+                if (isSafeCallTarget(target)) return callReply(target)
+            }
+            // Hinglish: "amit ko call karo"
+            CALL_HINGLISH.matchEntire(raw)?.let { m ->
+                val target = m.groupValues[1].trim()
+                if (isSafeCallTarget(target)) return callReply(target)
             }
 
             // "remember that my ..." or "remember I ..."
@@ -145,6 +179,40 @@ class JarvisFastCommandRouter @Inject constructor(
                 else -> usage("Use `/torch on` or `/torch off`.")
             }
             "/settings" -> openSettingsReply(arg.ifBlank { null })
+            "/volume" -> {
+                when (arg.lowercase(Locale.getDefault())) {
+                    "", "up", "increase", "badhao" -> deviceControlReply("volume_up")
+                    "down", "decrease", "kam" -> deviceControlReply("volume_down")
+                    "mute", "silent" -> deviceControlReply("mute")
+                    "unmute" -> deviceControlReply("unmute")
+                    else -> {
+                        val pct = arg.trim().removeSuffix("%").toIntOrNull()
+                        if (pct == null) usage("Use `/volume up`, `/volume down`, `/volume mute`, or `/volume 40`.")
+                        else deviceControlReply("set_volume", pct.coerceIn(0, 100))
+                    }
+                }
+            }
+            "/brightness" -> {
+                val pct = arg.trim().removeSuffix("%").toIntOrNull()
+                if (pct == null) usage("Use `/brightness 70` (1-100).")
+                else deviceControlReply("brightness", pct.coerceIn(1, 100))
+            }
+            "/play" -> deviceControlReply("play")
+            "/pause" -> deviceControlReply("pause")
+            "/next" -> deviceControlReply("next")
+            "/previous", "/prev" -> deviceControlReply("previous")
+            "/dnd" -> when (arg.lowercase(Locale.getDefault())) {
+                "on", "true" -> deviceControlReply("dnd_on")
+                "off", "false" -> deviceControlReply("dnd_off")
+                else -> usage("Use `/dnd on` or `/dnd off`.")
+            }
+            "/ringer" -> when (arg.lowercase(Locale.getDefault())) {
+                "silent" -> deviceControlReply("ringer_silent")
+                "vibrate" -> deviceControlReply("ringer_vibrate")
+                "normal" -> deviceControlReply("ringer_normal")
+                else -> usage("Use `/ringer silent`, `/ringer vibrate`, or `/ringer normal`.")
+            }
+            "/call" -> if (arg.isBlank()) usage("Use `/call Amit` or `/call 9876543210`.") else callReply(arg)
             "/remember" -> if (arg.isBlank()) usage("Use `/remember My favorite language is Kotlin`.") else rememberReply(arg)
             "/rule" -> if (arg.isBlank()) usage("Use `/rule Always include acceptance tests in briefs`.") else rememberRuleReply(arg)
             "/project" -> if (arg.isBlank()) usage("Use `/project Target Android 15 Jetpack Compose`.") else rememberProjectReply(arg)
@@ -260,6 +328,28 @@ class JarvisFastCommandRouter @Inject constructor(
         val res = device.setFlashlight(enabled)
         val emoji = if (enabled) UltronEmoji.FLASHLIGHT else UltronEmoji.IDLE
         return FastCommandReply("device.flashlight", "$emoji ${res.message}", "$emoji ${res.message}", res.ok)
+    }
+
+    private suspend fun deviceControlReply(action: String, value: Int? = null): FastCommandReply {
+        val res = device.controlDevice(action, value)
+        val emoji = if (res.ok) UltronEmoji.VOLUME else UltronEmoji.WARNING
+        return FastCommandReply("device.control", "$emoji ${res.message}", "$emoji ${res.message}", res.ok)
+    }
+
+    private suspend fun callReply(target: String): FastCommandReply {
+        val res = device.call(target)
+        return FastCommandReply("phone.call", "${UltronEmoji.PHONE} ${res.message}", "${UltronEmoji.PHONE} ${res.message}", res.ok)
+    }
+
+    private fun isSafeCallTarget(target: String): Boolean {
+        val clean = target.trim()
+        if (clean.isBlank() || clean.length > 40) return false
+        val lower = clean.lowercase(Locale.getDefault())
+        if (lower in BLOCKED_CALL_TARGETS) return false
+        if (BLOCKED_CALL_CONTAINS.any { lower.contains(it) }) return false
+        if (Regex("""\d""").containsMatchIn(clean)) return true
+        val words = clean.split(Regex("\\s+")).filter { it.isNotBlank() }
+        return words.isNotEmpty() && words.size <= 3
     }
 
     private suspend fun openSettingsReply(section: String?): FastCommandReply {
@@ -407,6 +497,35 @@ class JarvisFastCommandRouter @Inject constructor(
             "it", "this", "that", "file", "link", "image", "chat", "menu", "door", "window", "account"
         )
 
+        private val VOLUME_UP_WORDS = setOf(
+            "volume up", "increase volume", "turn up the volume", "louder", "awaaz badhao", "volume badhao"
+        )
+        private val VOLUME_DOWN_WORDS = setOf(
+            "volume down", "decrease volume", "turn down the volume", "quieter", "awaaz kam karo", "volume kam karo"
+        )
+        private val MUTE_WORDS = setOf("mute", "mute volume", "mute the phone", "silence the media")
+        private val UNMUTE_WORDS = setOf("unmute", "unmute volume", "unmute the phone")
+        private val SILENT_WORDS = setOf("silent mode", "put on silent", "phone silent", "ringer silent")
+        private val VIBRATE_WORDS = setOf("vibrate mode", "put on vibrate", "phone vibrate", "ringer vibrate")
+        private val NORMAL_RINGER_WORDS = setOf("normal ringer", "ringer normal", "sound on", "ring mode")
+        private val PLAY_WORDS = setOf("play music", "play the music", "resume music", "resume playback", "gaana chalao")
+        private val PAUSE_WORDS = setOf("pause music", "pause the music", "pause playback", "gaana roko", "music pause")
+        private val NEXT_TRACK_WORDS = setOf("next song", "next track", "skip song", "agla gaana", "next music")
+        private val PREV_TRACK_WORDS = setOf("previous song", "previous track", "last song", "pichla gaana")
+        private val DND_ON_WORDS = setOf("do not disturb", "do not disturb on", "dnd on", "turn on dnd")
+        private val DND_OFF_WORDS = setOf("do not disturb off", "dnd off", "turn off dnd")
+
+        private val VOLUME_SET_NATURAL = Regex("""^volume\s+(\d{1,3})\s*(?:%|percent)?$""")
+        private val BRIGHTNESS_SET_NATURAL = Regex("""^brightness\s+(\d{1,3})\s*(?:%|percent)?$""")
+        private val CALL_NATURAL = Regex("""(?i)^(?:call|dial)\s+(?:up\s+)?([\p{L}\p{N}+*#][\p{L}\p{N}+*# ]{1,39})$""")
+        private val CALL_HINGLISH = Regex("""(?i)^([\p{L} ]{2,40}?)\s+ko\s+call\s+(?:karo|laga(?:o|do)?|kar\s+do)$""")
+        private val BLOCKED_CALL_TARGETS = setOf(
+            "me", "you", "him", "her", "them", "back", "later", "again", "now", "police station"
+        )
+        private val BLOCKED_CALL_CONTAINS = listOf(
+            "uber", "ola ", "taxi", "cab", "the police", "an ambulance", "emergency", "customer care"
+        )
+
         val HELP_TEXT = """
             ${UltronEmoji.ULTRON} **Ultron Instant Jarvis Commands (<5ms local):**
             • ${UltronEmoji.CLOCK} `/time` — current local date and time
@@ -418,6 +537,9 @@ class JarvisFastCommandRouter @Inject constructor(
             • ${UltronEmoji.CALCULATOR} `/calc <expr>` — exact math, e.g. `/calc 15% of 240`
             • ${UltronEmoji.WEB} `/search <query>` or `/url <site>` — open web search or URL
             • ${UltronEmoji.FLASHLIGHT} `/torch on` / `/torch off` — toggle phone flashlight
+            • ${UltronEmoji.PHONE} `/call <name|number>` — call a contact directly
+            • ${UltronEmoji.VOLUME} `/volume up|down|mute|<0-100>` / `/brightness <1-100>` — sound & screen
+            • ${UltronEmoji.MEDIA} `/play` `/pause` `/next` `/prev` / `/ringer silent|vibrate|normal` / `/dnd on|off` — media & modes
             • ${UltronEmoji.CLIPBOARD} `/clip` / `/copy <text>` — read or copy clipboard
             • ${UltronEmoji.SETTINGS} `/settings [wifi|bluetooth|sound|display|battery]` — jump to settings
             • ${UltronEmoji.MEMORY} `/remember <fact>` / `/rule <rule>` / `/project <note>` / `/memory` / `/forget <topic>` — persistent 6-category memory

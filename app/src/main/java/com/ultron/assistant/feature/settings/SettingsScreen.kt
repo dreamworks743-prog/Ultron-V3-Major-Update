@@ -608,9 +608,6 @@ fun SettingsScreen(
             OutlinedButton(onClick = { onAction(SettingsAction.SetWakeWordPhrase(wakePhrase)) }) {
                 Text("Save wake phrase")
             }
-            SwitchRow("Enroll my voice (voice ID — local only)", state.settings.voiceIdEnrolled) {
-                onAction(SettingsAction.SetVoiceIdEnrolled(it))
-            }
 
             SwitchRow("On-device STT (voice stays on this phone)", state.settings.onDeviceSttEnabled) {
                 onAction(SettingsAction.SetOnDeviceSttEnabled(it))
@@ -655,17 +652,8 @@ fun SettingsScreen(
 
             HorizontalDivider()
 
-            /* ---------- v3.0 masterpiece ---------- */
-            Section("Ultron v3.0 — coming soon")
-            SwitchRow("Document / PDF Q&A", state.settings.documentQaEnabled) {
-                onAction(SettingsAction.SetDocumentQaEnabled(it))
-            }
-            SwitchRow("Conversation pinning + summarization", state.settings.conversationPinning) {
-                onAction(SettingsAction.SetConversationPinning(it))
-            }
-            SwitchRow("Multilingual translation (offline)", state.settings.multilingualTranslation) {
-                onAction(SettingsAction.SetMultilingualTranslation(it))
-            }
+            /* ---------- backup ---------- */
+            Section("Backup")
             SwitchRow("Encrypted backup / move to new phone", state.settings.backupEnabled) {
                 onAction(SettingsAction.SetBackupEnabled(it))
             }
@@ -696,21 +684,15 @@ fun SettingsScreen(
                     Text("Launch Code Black lockout")
                 }
             }
-            SwitchRow("Live two-way voice translation (14 languages)", state.settings.polyglotTranslationEnabled) {
-                onAction(SettingsAction.SetPolyglotTranslationEnabled(it))
-            }
             SwitchRow("Multi-task decoupler (parallel execution)", state.settings.multiTaskDecouplerEnabled) {
                 onAction(SettingsAction.SetMultiTaskDecouplerEnabled(it))
             }
-            SwitchRow("Airspace radar (ADS-B aircraft + ISS)", state.settings.airspaceRadarEnabled) {
-                onAction(SettingsAction.SetAirspaceRadarEnabled(it))
-            }
-            SwitchRow("Network audit (subnet sweep, ARP, port audit)", state.settings.networkAuditEnabled) {
-                onAction(SettingsAction.SetNetworkAuditEnabled(it))
-            }
-            SwitchRow("Sentry mode — anti-theft watchdog", state.settings.sentryModeEnabled) {
-                onAction(SettingsAction.SetSentryModeEnabled(it))
-            }
+            Text(
+                "Airspace radar, network audit, sentry mode, offline translation and voice ID are " +
+                    "withheld from this build until their real on-device models ship. No dead buttons.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             SwitchRow("Notification triage (SMS/email listener)", state.settings.notificationTriageEnabled) {
                 onAction(SettingsAction.SetNotificationTriageEnabled(it))
             }
@@ -730,7 +712,7 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth(),
                 value = state.settings.telegramBotToken,
                 onValueChange = { onAction(SettingsAction.SetTelegramBotToken(it)) },
-                label = { Text("Telegram bot token (for Sentry Mode alerts)") },
+                label = { Text("Telegram bot token (relay & scheduled task delivery)") },
                 supportingText = { Text("Enter your Telegram bot token") },
                 singleLine = true
             )

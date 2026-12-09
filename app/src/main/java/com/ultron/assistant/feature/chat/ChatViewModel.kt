@@ -402,6 +402,25 @@ class ChatViewModel @Inject constructor(
             }
         }
 
+        // Selected or shared text lands in the composer ready to edit and send.
+        viewModelScope.launch {
+            combine(pendingPromptBus.pendingDraft, local) { draft, state -> draft to state.conversationId }
+                .collect { (draft, convId) ->
+                    if (draft.isNullOrBlank() || convId == null) return@collect
+                    val consumed = pendingPromptBus.consumeDraft() ?: return@collect
+                    local.update { it.copy(composer = consumed) }
+                }
+        }
+
+        // Images and rendered PDF pages shared into Ultron become attachments.
+        viewModelScope.launch {
+            pendingPromptBus.pendingAttachments.collect { queued ->
+                if (queued.isEmpty()) return@collect
+                val drained = pendingPromptBus.consumeAttachments()
+                drained.forEach { uri -> attach(uri) }
+            }
+        }
+
         // Consume any investigation prompt sent from Super Intelligence into the active chat.
         viewModelScope.launch {
             combine(

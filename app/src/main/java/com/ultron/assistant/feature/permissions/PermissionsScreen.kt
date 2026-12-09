@@ -144,6 +144,12 @@ fun PermissionsScreen(
                                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                                 permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                             }
+                                        UltronPermission.CONTACTS ->
+                                            permissionLauncher.launch(item.permission.androidPermission)
+                                        UltronPermission.PHONE_CALL ->
+                                            permissionLauncher.launch(item.permission.androidPermission)
+                                        UltronPermission.SMS ->
+                                            permissionLauncher.launch(item.permission.androidPermission)
                                     }
                                 }
                             ) { Text("Allow") }

@@ -23,5 +23,12 @@ data class Requirements(
     val needsVision: Boolean = false,
     val needsTools: Boolean = false,
     val minContextTokens: Int = 0,
-    val kind: TaskKind = TaskKind.CHAT
+    val kind: TaskKind = TaskKind.CHAT,
+    /** Drives the fast-vs-reasoning half of the 4-tier model router. */
+    val complexity: TaskComplexity = TaskComplexity.SIMPLE
 )
+
+/** Coarse effort signal: how much thinking the turn plausibly needs. */
+enum class TaskComplexity {
+    SIMPLE, COMPLEX
+}

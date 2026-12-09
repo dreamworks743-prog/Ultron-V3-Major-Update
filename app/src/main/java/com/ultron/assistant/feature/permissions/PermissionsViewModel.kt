@@ -60,6 +60,24 @@ class PermissionsViewModel @Inject constructor(
                     title = "Notifications",
                     description = "Keep active long replies visible safely",
                     granted = permissionChecker.isGranted(UltronPermission.NOTIFICATIONS)
+                ),
+                RuntimePermissionStatus(
+                    permission = UltronPermission.CONTACTS,
+                    title = "Contacts",
+                    description = "Call and message people by name",
+                    granted = permissionChecker.isGranted(UltronPermission.CONTACTS)
+                ),
+                RuntimePermissionStatus(
+                    permission = UltronPermission.PHONE_CALL,
+                    title = "Phone",
+                    description = "Place calls directly instead of opening the dialer",
+                    granted = permissionChecker.isGranted(UltronPermission.PHONE_CALL)
+                ),
+                RuntimePermissionStatus(
+                    permission = UltronPermission.SMS,
+                    title = "SMS",
+                    description = "Send text messages you dictate",
+                    granted = permissionChecker.isGranted(UltronPermission.SMS)
                 )
             ),
             termuxInstalled = termux.installed(),

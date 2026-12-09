@@ -7,7 +7,11 @@ import com.ultron.assistant.domain.tools.DeviceGateway
 import com.ultron.assistant.domain.tools.UltronTool
 import com.ultron.assistant.domain.tools.builtins.AppsLaunchTool
 import com.ultron.assistant.domain.tools.builtins.AppsListTool
+import com.ultron.assistant.domain.tools.builtins.CalendarManageTool
 import com.ultron.assistant.domain.tools.builtins.CalculatorTool
+import com.ultron.assistant.domain.tools.builtins.CommsSendMessageTool
+import com.ultron.assistant.domain.tools.builtins.ContactsSearchTool
+import com.ultron.assistant.domain.tools.builtins.DeviceControlTool
 import com.ultron.assistant.domain.tools.builtins.BatchMoveFilesTool
 import com.ultron.assistant.domain.tools.builtins.CreateCronTaskTool
 import com.ultron.assistant.domain.tools.builtins.DeleteCronTaskTool
@@ -17,7 +21,14 @@ import com.ultron.assistant.domain.tools.builtins.DeleteFileTool
 import com.ultron.assistant.domain.tools.builtins.DuckDuckGoSearchTool
 import com.ultron.assistant.domain.tools.builtins.ExtractTextTool
 import com.ultron.assistant.domain.tools.builtins.ListFilesTool
+import com.ultron.assistant.domain.tools.builtins.MacroRecordTool
+import com.ultron.assistant.domain.tools.builtins.MacroRunTool
 import com.ultron.assistant.domain.tools.builtins.MoveFileTool
+import com.ultron.assistant.domain.tools.builtins.ScreenActTool
+import com.ultron.assistant.domain.tools.builtins.ScreenObserveTool
+import com.ultron.assistant.domain.tools.builtins.NavigationMapsTool
+import com.ultron.assistant.domain.tools.builtins.NotificationsReadReplyTool
+import com.ultron.assistant.domain.tools.builtins.PhoneCallTool
 import com.ultron.assistant.domain.tools.builtins.OrganizeDirectoryTool
 import com.ultron.assistant.domain.tools.builtins.ReadFileTool
 import com.ultron.assistant.domain.tools.builtins.SearchFilesTool
@@ -114,6 +125,17 @@ abstract class ToolModule {
     @Binds @IntoSet abstract fun storageDelete(tool: DeleteFileTool): UltronTool
     @Binds @IntoSet abstract fun documentExtract(tool: ExtractTextTool): UltronTool
     @Binds @IntoSet abstract fun webSearchDuckDuckGo(tool: DuckDuckGoSearchTool): UltronTool
+    @Binds @IntoSet abstract fun contactsSearch(tool: ContactsSearchTool): UltronTool
+    @Binds @IntoSet abstract fun phoneCall(tool: PhoneCallTool): UltronTool
+    @Binds @IntoSet abstract fun commsSend(tool: CommsSendMessageTool): UltronTool
+    @Binds @IntoSet abstract fun deviceControl(tool: DeviceControlTool): UltronTool
+    @Binds @IntoSet abstract fun calendarManage(tool: CalendarManageTool): UltronTool
+    @Binds @IntoSet abstract fun navigationMaps(tool: NavigationMapsTool): UltronTool
+    @Binds @IntoSet abstract fun notificationsReadReply(tool: NotificationsReadReplyTool): UltronTool
+    @Binds @IntoSet abstract fun screenObserve(tool: ScreenObserveTool): UltronTool
+    @Binds @IntoSet abstract fun screenAct(tool: ScreenActTool): UltronTool
+    @Binds @IntoSet abstract fun macroRecord(tool: MacroRecordTool): UltronTool
+    @Binds @IntoSet abstract fun macroRun(tool: MacroRunTool): UltronTool
 
     @Binds abstract fun deviceGateway(impl: AndroidDeviceBridge): DeviceGateway
     @Binds abstract fun selfInvestigationGateway(impl: SelfKnowledgeEngine): SelfInvestigationGateway

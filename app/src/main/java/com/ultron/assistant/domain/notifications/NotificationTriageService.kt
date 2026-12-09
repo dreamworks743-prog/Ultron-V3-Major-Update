@@ -18,7 +18,10 @@ import javax.inject.Singleton
  * listener explicitly.
  */
 @Singleton
-class NotificationTriageService @Inject constructor() {
+class NotificationTriageService @Inject constructor(
+    private val activeNotifications: ActiveNotificationStore,
+    private val otpDetector: OtpDetector
+) {
 
     private val _enabled = androidx.lifecycle.MutableLiveData(false)
     val enabled: androidx.lifecycle.LiveData<Boolean> = _enabled
@@ -74,8 +77,15 @@ class NotificationTriageService @Inject constructor() {
         val updated = (listOf(item) + current).take(50) // Keep last 50
         _recentNotifications.value = updated
 
+        runCatching { otpDetector.scan(sbn) }
+            .onFailure { UltronLog.w(TAG, it) { "OTP scan failed" } }
         UltronLog.v(TAG) { "Notification triaged: $packageName — $title" }
     }
+
+    fun activeSummary(): List<ActiveNotification> = activeNotifications.summary()
+
+    fun replyInline(keyOrSender: String, message: String): Result<String> =
+        activeNotifications.reply(keyOrSender, message)
 
     /** Get spoken summary of recent unread triage items. */
     fun getSpokenSummary(): String {
@@ -119,18 +129,43 @@ data class TriageItem(
     val isRead: Boolean
 )
 
-/** Bridge between the Android NotificationListenerService and Ultron's internal service. */
-abstract class NotificationListenerBridge : NotificationListenerService() {
+/**
+ * Bridge between the Android NotificationListenerService and Ultron's internal
+ * service. It must be a concrete class: Android instantiates it reflectively,
+ * so an `abstract` declaration crashes with InstantiationException the moment
+ * the user grants notification access.
+ */
+@dagger.hilt.android.AndroidEntryPoint
+class NotificationListenerBridge : NotificationListenerService() {
 
-    protected lateinit var triageService: NotificationTriageService
+    @Inject lateinit var triageService: NotificationTriageService
+    @Inject lateinit var activeNotifications: ActiveNotificationStore
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        triageService.enable()
+        activeNotifications.refreshFromService(this)
+        UltronLog.i(TAG_BRIDGE) { "Notification listener connected" }
+    }
+
+    override fun onListenerDisconnected() {
+        super.onListenerDisconnected()
+        triageService.disable()
+        UltronLog.i(TAG_BRIDGE) { "Notification listener disconnected" }
+    }
 
     override fun onNotificationPosted(sbn: StatusBarNotification, sbt: RankingMap?) {
         super.onNotificationPosted(sbn, sbt)
         triageService.onNotificationReceived(sbn)
+        activeNotifications.onPosted(this, sbn)
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         super.onNotificationRemoved(sbn)
-        // Could mark item as removed/dismissed
+        activeNotifications.onRemoved(sbn.key)
+    }
+
+    private companion object {
+        const val TAG_BRIDGE = "NotificationListener"
     }
 }

@@ -21,6 +21,21 @@ enum class UltronPermission(
         id = "notifications.post",
         androidPermission = Manifest.permission.POST_NOTIFICATIONS,
         rationale = "Ultron shows a notification while a long reply is still being generated."
+    ),
+    CONTACTS(
+        id = "contacts.read",
+        androidPermission = Manifest.permission.READ_CONTACTS,
+        rationale = "Ultron searches your address book locally so \"call Amit\" works. Contacts never leave the phone."
+    ),
+    PHONE_CALL(
+        id = "phone.call",
+        androidPermission = Manifest.permission.CALL_PHONE,
+        rationale = "Lets Ultron place a call directly. Without it Ultron opens the dialer with the number ready."
+    ),
+    SMS(
+        id = "sms.send",
+        androidPermission = Manifest.permission.SEND_SMS,
+        rationale = "Lets Ultron send an SMS you dictated. Without it the message is prefilled in your messaging app."
     );
 
     companion object {

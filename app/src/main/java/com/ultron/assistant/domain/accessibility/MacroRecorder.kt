@@ -1,26 +1,35 @@
 package com.ultron.assistant.domain.accessibility
 
+import android.content.Context
+import com.ultron.assistant.core.common.IoDispatcher
 import com.ultron.assistant.core.common.UltronLog
+import com.ultron.assistant.data.memory.HermesMemoryStore
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Autonomous Macro Recorder — Record and Replay UI Workflows.
+ * Autonomous macro recorder.
  *
- * Records manual screen interactions (taps, types, scrolls) captured through
- * the AccessibilityService and codifies them into permanent, self-executable
- * skill templates. These are stored as JSON macros in AGENT.md-style internal
- * memory for zero-token local replay.
- *
- * Example: "Record a macro for ordering coffee" → user performs the steps →
- * Ultron distills the accessibility events into a replayable skill.
- *
- * Opt-in only. The user starts and stops recording explicitly.
+ * While the user records, real accessibility click events are captured with
+ * their view id, label and coordinates. Replay finds the same node
+ * semantically (view id → label → coordinates) and verifies each step against
+ * the UI hash, so a changed screen fails loudly instead of silently tapping
+ * the wrong button. Skills are persisted as JSON and indexed in Hermes memory.
  */
 @Singleton
 class MacroRecorder @Inject constructor(
-    private val accessibilityBridge: AccessibilityBridge
+    @ApplicationContext private val context: Context,
+    private val accessibilityBridge: AccessibilityBridge,
+    private val hermes: HermesMemoryStore,
+    @IoDispatcher private val io: CoroutineDispatcher
 ) {
 
     private val _recording = androidx.lifecycle.MutableLiveData(false)
@@ -28,6 +37,8 @@ class MacroRecorder @Inject constructor(
 
     private var macroEvents = mutableListOf<MacroEvent>()
     private var currentMacroName: String? = null
+
+    private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
 
     fun isRecording(): Boolean = _recording.value == true
 
@@ -54,12 +65,12 @@ class MacroRecorder @Inject constructor(
         }
     }
 
-    /** Save a recorded macro as a reusable skill in internal memory. */
+    /** Saves a recorded macro as a reusable, persisted skill. */
     suspend fun saveMacroAsSkill(
         name: String,
         events: List<MacroEvent>,
         description: String? = null
-    ): MacroSkill {
+    ): MacroSkill = withContext(io) {
         val skill = MacroSkill(
             id = "macro_${System.currentTimeMillis()}",
             name = name,
@@ -68,26 +79,74 @@ class MacroRecorder @Inject constructor(
             createdAt = System.currentTimeMillis(),
             versionCode = 1
         )
+        val all = loadSkills().filterNot { it.name.equals(name, ignoreCase = true) } + skill
+        writeSkills(all)
+        runCatching {
+            hermes.rememberFact(
+                "Saved skill '$name' (${events.size} steps${description?.let { ": $it" } ?: ""}) — replay it when the user asks for this task."
+            )
+        }.onFailure { UltronLog.w(TAG, it) { "could not index skill in Hermes memory" } }
         UltronLog.i(TAG) { "Macro saved as skill: ${skill.name} (${skill.events.size} events)" }
-        return skill
+        skill
     }
 
-    /** Execute a saved macro skill by replaying its events. */
+    suspend fun listSkills(): List<MacroSkill> = withContext(io) { loadSkills() }
+
+    suspend fun findSkill(name: String): MacroSkill? = withContext(io) {
+        loadSkills().firstOrNull { it.name.equals(name, ignoreCase = true) }
+            ?: loadSkills().firstOrNull { it.name.contains(name, ignoreCase = true) }
+    }
+
+    suspend fun deleteSkill(name: String): Boolean = withContext(io) {
+        val all = loadSkills()
+        val remaining = all.filterNot { it.name.equals(name, ignoreCase = true) }
+        if (remaining.size == all.size) return@withContext false
+        writeSkills(remaining)
+        true
+    }
+
+    /** Replays a saved skill step by step, verifying each action. */
     suspend fun executeMacro(skill: MacroSkill): MacroExecutionResult {
         UltronLog.i(TAG) { "Executing macro: ${skill.name} (${skill.events.size} events)" }
-
         var succeeded = 0
         var failed = 0
+        var stopReason: String? = null
 
         for (event in skill.events) {
-            try {
-                // Replay the accessibility event through the bridge
-                // In production, this would dispatch taps, types, scrolls, etc.
-                delay(event.delayMillis)
+            if (!accessibilityBridge.isEnabled()) {
+                stopReason = "Accessibility service is not enabled."
+                failed = skill.events.size - succeeded
+                break
+            }
+            delay(event.delayMillis.coerceIn(0, 5_000))
+            val kind = event.type.toActionKind()
+            val result = if (kind == null) {
+                null
+            } else if (kind in setOf(
+                    AccessibilityActionKind.BACK,
+                    AccessibilityActionKind.HOME,
+                    AccessibilityActionKind.RECENTS,
+                    AccessibilityActionKind.NOTIFICATIONS
+                )
+            ) {
+                accessibilityBridge.executeAction(AccessibilityAction(-1, kind, event.label))
+            } else {
+                accessibilityBridge.actOnSemantic(
+                    kind = kind,
+                    label = event.label,
+                    viewId = event.viewId,
+                    x = event.x,
+                    y = event.y,
+                    text = event.text
+                )
+            }
+            if (result?.success == true) {
                 succeeded++
-            } catch (e: Exception) {
-                UltronLog.w(TAG, e) { "Macro event failed: ${event.type}" }
+            } else {
                 failed++
+                stopReason = result?.message ?: "Target '${event.label}' was not found on screen."
+                // A changed screen means the rest of the macro no longer maps.
+                break
             }
         }
 
@@ -96,8 +155,46 @@ class MacroRecorder @Inject constructor(
             skillName = skill.name,
             succeeded = succeeded,
             failed = failed,
-            totalEvents = skill.events.size
+            totalEvents = skill.events.size,
+            stopReason = stopReason
         )
+    }
+
+    /* ---------------- persistence ---------------- */
+
+    private fun macroFile() = File(context.filesDir, "macros.json")
+
+    private fun loadSkills(): List<MacroSkill> {
+        val file = macroFile()
+        if (!file.exists()) return emptyList()
+        return runCatching {
+            json.decodeFromString<List<MacroSkill>>(file.readText())
+        }.getOrElse {
+            UltronLog.w(TAG, it) { "could not read macros.json" }
+            emptyList()
+        }
+    }
+
+    private fun writeSkills(skills: List<MacroSkill>) {
+        runCatching {
+            val tmp = File(context.filesDir, "macros.json.tmp")
+            tmp.writeText(json.encodeToString(skills))
+            if (!tmp.renameTo(macroFile())) {
+                macroFile().writeText(tmp.readText())
+                tmp.delete()
+            }
+        }.onFailure { UltronLog.w(TAG, it) { "could not write macros.json" } }
+    }
+
+    private fun MacroEventType.toActionKind(): AccessibilityActionKind? = when (this) {
+        MacroEventType.CLICK -> AccessibilityActionKind.TAP
+        MacroEventType.TYPE -> AccessibilityActionKind.TYPE
+        MacroEventType.SCROLL -> AccessibilityActionKind.SCROLL
+        MacroEventType.SWIPE -> AccessibilityActionKind.SWIPE
+        MacroEventType.OPEN_APP -> AccessibilityActionKind.OPEN_APP
+        MacroEventType.BACK -> AccessibilityActionKind.BACK
+        MacroEventType.HOME -> AccessibilityActionKind.HOME
+        MacroEventType.SCREENSHOT -> null
     }
 
     companion object {
@@ -106,6 +203,7 @@ class MacroRecorder @Inject constructor(
 }
 
 /** A single recorded macro event. */
+@Serializable
 data class MacroEvent(
     val type: MacroEventType,
     val label: String,
@@ -118,11 +216,13 @@ data class MacroEvent(
     val timestamp: Long
 )
 
+@Serializable
 enum class MacroEventType {
     CLICK, TYPE, SCROLL, SWIPE, OPEN_APP, BACK, HOME, SCREENSHOT
 }
 
 /** A saved macro skill ready for replay. */
+@Serializable
 data class MacroSkill(
     val id: String,
     val name: String,
@@ -138,5 +238,6 @@ data class MacroExecutionResult(
     val skillName: String,
     val succeeded: Int,
     val failed: Int,
-    val totalEvents: Int
+    val totalEvents: Int,
+    val stopReason: String? = null
 )
